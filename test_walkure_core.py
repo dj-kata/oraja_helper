@@ -34,6 +34,65 @@ class WalkureMathTest(unittest.TestCase):
 
 
 class WalkureCourseTest(unittest.TestCase):
+    def test_bmz_course_and_chart_lamps_and_wal_cache(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            md5s = [f"{i:032x}" for i in range(1, 5)]
+            shas = [f"{i:064x}" for i in range(11, 15)]
+            name = "GENOCIDE 2018 発狂初段"
+            chain = "".join(md5s)
+            model = root / "model.json.gz"
+            with gzip.open(model, "wt") as stream:
+                json.dump([model_entry(md5s[0]), model_entry(chain, "course")], stream)
+            library = root / "library.db"
+            with sqlite3.connect(library) as conn:
+                conn.executescript("""
+                    CREATE TABLE charts (id INTEGER PRIMARY KEY, md5 TEXT, sha256 TEXT);
+                    CREATE TABLE courses (id INTEGER, source TEXT, course_key TEXT, title TEXT,
+                                          kind TEXT, gauge_constraint TEXT);
+                    CREATE TABLE course_entries (course_id INTEGER, position INTEGER,
+                                                 md5 TEXT, sha256 TEXT, chart_id INTEGER);
+                    INSERT INTO courses VALUES (1, 'table:test', 'test#1', 'GENOCIDE 2018 発狂初段',
+                                                'dan', 'lr2');
+                """)
+                for i, (md5, sha) in enumerate(zip(md5s, shas), 1):
+                    conn.execute("INSERT INTO charts VALUES (?, ?, ?)", (i, md5, sha))
+                    conn.execute("INSERT INTO course_entries VALUES (1, ?, ?, '', ?)", (i, md5, i))
+            score = root / "score.db"
+            calculator = WalkureCalculator(model_path=model, cache_dir=root / "cache")
+            calculator.report_data_path = root / "report.js"
+            conn = sqlite3.connect(score)
+            try:
+                conn.executescript("""
+                    PRAGMA journal_mode=WAL;
+                    PRAGMA wal_autocheckpoint=0;
+                    CREATE TABLE score_best (chart_sha256 TEXT, clear_type TEXT);
+                    CREATE TABLE course_scores (source TEXT, course_key TEXT, title TEXT,
+                                                 chart_sha256s_json TEXT, clear_type TEXT, replay_only INTEGER);
+                """)
+                conn.execute("INSERT INTO score_best VALUES (?, 'Easy')", (shas[0],))
+                conn.execute("INSERT INTO course_scores VALUES (?, ?, ?, ?, 'Hard', 1)",
+                             ('table:test', 'test#1', name, json.dumps(shas)))
+                conn.commit()
+                initial = calculator.calculate(score, library, None, player_mode="bmz")
+                self.assertEqual(initial["matchedCourseCount"], 0)
+                self.assertTrue(calculator.calculate(score, library, None, player_mode="bmz")["cacheHit"])
+                db_mtime = score.stat().st_mtime_ns
+                conn.execute("INSERT INTO course_scores VALUES (?, ?, ?, ?, 'Normal', 0)",
+                             ('table:test', 'test#1', name, json.dumps(shas)))
+                conn.commit()
+                self.assertEqual(score.stat().st_mtime_ns, db_mtime)
+                updated = calculator.calculate(score, library, None, player_mode="bmz")
+                self.assertFalse(updated["cacheHit"])
+                self.assertEqual(updated["matchedCourseCount"], 1)
+                matched = calculator.build_matched_scores(score, library, None, player_mode="bmz")
+                self.assertEqual(matched[md5s[0]]["clearLamp"], "easy")
+                self.assertEqual(matched[chain]["clearLamp"], "normal")
+                self.assertEqual(matched[chain]["modelEntry"]["_rianSha256"],
+                                 hashlib.sha256((name + "".join(shas)).encode()).hexdigest())
+            finally:
+                conn.close()
+
     def test_genocide_course_md5_chain_maps_to_beatoraja_sha256_chain(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

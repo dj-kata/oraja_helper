@@ -33,6 +33,7 @@ class Config:
 
         # ツイート機能関連
         self.enable_autotweet = False # 終了時の自動ツイート
+        self.enable_tweet_walkure_rating = True
         self.enable_judge = False # 判定部分
         self.enable_folder_updates = True # フォルダごとの更新数表示
         
@@ -76,6 +77,7 @@ class Config:
                     self.websocket_password = config_data.get("websocket_password", "")
                     self.enable_websocket = config_data.get("enable_websocket", False)
                     self.enable_autotweet = config_data.get("enable_autotweet", False)
+                    self.enable_tweet_walkure_rating = config_data.get("enable_tweet_walkure_rating", True)
                     self.enable_judge = config_data.get("enable_judge", True)
                     self.enable_folder_updates = config_data.get("enable_folder_updates", False)
                     self.autoload_offset = config_data.get("autoload_offset", 0)
@@ -113,6 +115,7 @@ class Config:
             "websocket_password": self.websocket_password,
             "enable_websocket": self.enable_websocket,
             "enable_autotweet": self.enable_autotweet,
+            "enable_tweet_walkure_rating": self.enable_tweet_walkure_rating,
             "enable_judge": self.enable_judge,
             "enable_folder_updates": self.enable_folder_updates,
             "autoload_offset": self.autoload_offset,

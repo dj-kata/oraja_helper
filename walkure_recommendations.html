@@ -121,9 +121,18 @@
       document.getElementById("rating").textContent = `★${Number(report.playerRating.playerStarRating).toFixed(2)}`;
       document.getElementById("summary").textContent = `モデル一致 ${report.matchedScoreCount}件（段位 ${report.matchedCourseCount}件） / リコメンド ${report.recommendation.length}件 / 逆リコメンド ${report.reverseRecommendation.length}件`;
       document.getElementById("filter").addEventListener("input", render);
-      document.getElementById("recommend-tab").addEventListener("click", () => { mode = "recommend"; document.getElementById("recommend-tab").classList.add("active"); document.getElementById("reverse-tab").classList.remove("active"); render(); });
-      document.getElementById("reverse-tab").addEventListener("click", () => { mode = "reverse"; document.getElementById("reverse-tab").classList.add("active"); document.getElementById("recommend-tab").classList.remove("active"); render(); });
-      render();
+      const recommendTab = document.getElementById("recommend-tab");
+      const reverseTab = document.getElementById("reverse-tab");
+      function renderSection() {
+        mode = window.location.hash === "#reverse" ? "reverse" : "recommend";
+        recommendTab.classList.toggle("active", mode === "recommend");
+        reverseTab.classList.toggle("active", mode === "reverse");
+        render();
+      }
+      recommendTab.addEventListener("click", () => { window.location.hash = "recommend"; });
+      reverseTab.addEventListener("click", () => { window.location.hash = "reverse"; });
+      window.addEventListener("hashchange", renderSection);
+      renderSection();
     })();
   </script>
 </body>

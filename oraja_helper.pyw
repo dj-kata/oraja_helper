@@ -319,7 +319,7 @@ class MainWindow:
         settings_menu.add_command(label="アップデートを確認", command=self.check_updates)
         tweet_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label='Tweet', menu=tweet_menu)
-        tweet_menu.add_command(label='daily', command=self.database_accessor.manage_results.tweet_summary)
+        tweet_menu.add_command(label='daily', command=self.tweet_daily_summary)
         tweet_menu.add_command(label='history', command=self.database_accessor.manage_results.tweet_history)
         
         # メインフレーム
@@ -375,15 +375,24 @@ class MainWindow:
 
         # Walkure Offline互換 発狂BMSリコメンド
         ttk.Label(main_frame, text="発狂BMS recommend:").grid(row=8, column=0, sticky=tk.W, pady=5)
+        walkure_frame = ttk.Frame(main_frame)
+        walkure_frame.grid(row=8, column=1, sticky=tk.W, padx=(10, 0), pady=5)
         self.walkure_rating_var = tk.StringVar(value="-")
         self.walkure_rating_label = ttk.Label(
-            main_frame,
+            walkure_frame,
             textvariable=self.walkure_rating_var,
-            font=("Arial", 12, "bold", "underline"),
-            cursor="hand2",
+            font=("Arial", 12, "bold"),
+            width=9,
         )
-        self.walkure_rating_label.grid(row=8, column=1, sticky=tk.W, padx=(10, 0), pady=5)
-        self.walkure_rating_label.bind("<Button-1>", self.open_walkure_report)
+        self.walkure_rating_label.pack(side=tk.LEFT)
+        for title, section in (("リコメンド", "recommend"), ("逆リコメンド", "reverse")):
+            link = ttk.Label(
+                walkure_frame, text=title, foreground="#2459a6",
+                font=("Arial", 9, "underline"), cursor="hand2", takefocus=True,
+            )
+            link.pack(side=tk.LEFT, padx=(8, 0))
+            for event in ("<Button-1>", "<Return>", "<space>"):
+                link.bind(event, lambda _, section=section: self.open_walkure_report(section))
         
         # ステータスバー
         status_frame = ttk.Frame(self.root)
@@ -400,38 +409,35 @@ class MainWindow:
         self.update_config_display(reload_database=False)
 
     def get_walkure_paths(self):
-        """Walkure計算に必要なbeatorajaのDBと難易度表パスを返す。"""
-        if self.config.player_mode != "beatoraja":
-            raise ValueError("発狂BMSリコメンドはbeatoraja選択時のみ利用できます。")
+        """現在のプレイヤーとWalkure計算用の入力パスを返す。"""
+        player_mode = self.database_accessor.player_mode
         score_db = self.database_accessor.db_score
         songdata_db = self.database_accessor.db_songdata
-        table_dir = os.path.join(self.config.oraja_path, "table")
-        for path in (score_db, songdata_db):
-            if not path or not os.path.exists(path):
-                raise FileNotFoundError(f"リコメンド計算用DBが見つかりません: {path}")
-        return score_db, songdata_db, table_dir
+        table_dir = os.path.join(self.config.oraja_path, "table") if player_mode == "beatoraja" else None
+        return player_mode, score_db, songdata_db, table_dir
 
     def request_walkure_update(self):
         """重複計算をまとめ、バックグラウンドで最新のリコメンド値を求める。"""
-        if self.config.player_mode != "beatoraja":
-            self.walkure_result_queue.put(("unsupported", None))
-            return
         with self.walkure_update_lock:
             if self.walkure_update_running:
                 self.walkure_update_pending = True
                 return
             self.walkure_update_running = True
         self.walkure_result_queue.put(("started", None))
-        threading.Thread(target=self.walkure_update_worker, daemon=True).start()
+        threading.Thread(
+            target=self.walkure_update_worker, args=(self.get_walkure_paths(),), daemon=True
+        ).start()
 
-    def walkure_update_worker(self):
+    def walkure_update_worker(self, source):
         try:
-            score_db, songdata_db, table_dir = self.get_walkure_paths()
-            report = self.walkure_calculator.calculate(score_db, songdata_db, table_dir)
-            self.walkure_result_queue.put(("done", report))
+            player_mode, score_db, songdata_db, table_dir = source
+            report = self.walkure_calculator.calculate(
+                score_db, songdata_db, table_dir, player_mode=player_mode
+            )
+            self.walkure_result_queue.put(("done", (source, report)))
         except Exception as error:
             logger.error("発狂BMSリコメンド計算失敗\n%s", traceback.format_exc())
-            self.walkure_result_queue.put(("error", str(error)))
+            self.walkure_result_queue.put(("error", (source, str(error))))
 
     def finish_walkure_update(self):
         with self.walkure_update_lock:
@@ -448,6 +454,11 @@ class MainWindow:
                 event, payload = self.walkure_result_queue.get_nowait()
             except queue.Empty:
                 break
+            if event in ("done", "error"):
+                source, payload = payload
+                if source != self.get_walkure_paths():
+                    self.finish_walkure_update()
+                    continue
             if event == "started":
                 if self.walkure_report is None:
                     self.walkure_rating_var.set("計算中...")
@@ -466,9 +477,6 @@ class MainWindow:
                     self.walkure_rating_var.set("取得失敗")
                 self.status_var.set(f"発狂BMSリコメンド計算失敗: {payload}")
                 self.finish_walkure_update()
-            elif event == "unsupported":
-                self.walkure_report = None
-                self.walkure_rating_var.set("beatorajaのみ")
             elif event == "version_done":
                 version, always_disp_dialog = payload
                 self.on_version_check_done(version, always_disp_dialog)
@@ -483,7 +491,7 @@ class MainWindow:
         if self.is_running:
             self.root.after(250, self.drain_walkure_updates)
 
-    def open_walkure_report(self, _event=None):
+    def open_walkure_report(self, section="recommend"):
         if self.walkure_report is None or not self.walkure_calculator.report_data_path.exists():
             messagebox.showinfo(
                 "発狂BMSリコメンド",
@@ -496,8 +504,16 @@ class MainWindow:
                 f"一覧HTMLが見つかりません。\n{self.walkure_calculator.report_html_path}",
             )
             return
-        webbrowser.open(self.walkure_calculator.report_html_path.resolve().as_uri())
+        report_uri = self.walkure_calculator.report_html_path.resolve().as_uri()
+        webbrowser.open(f"{report_uri}#{section}")
         self.status_var.set("発狂BMSリコメンド一覧をブラウザで開きました")
+
+    def tweet_daily_summary(self):
+        rating = (
+            self.walkure_report["playerRating"]["playerStarRating"]
+            if self.walkure_report is not None else None
+        )
+        self.database_accessor.manage_results.tweet_summary(walkure_rating=rating)
     
     def start_all_threads(self):
         """全スレッドを開始"""
@@ -588,7 +604,8 @@ class MainWindow:
                 self.database_accessor.manage_results.write_history_xml()
                 self.database_accessor.manage_results.write_updates_xml()
                 self.root.after(0, self.update_stats_gui)
-                self.database_accessor.reload_db()
+                if self.database_accessor.player_mode != "bmz":
+                    self.database_accessor.reload_db()
                 self.request_walkure_update()
 
         if event == "song_play_end" and data.get("playEndMetrics"):
@@ -852,9 +869,22 @@ class MainWindow:
     def db_monitoring_worker(self):
         """dbfile監視専用ワーカースレッド"""
         print("dbfile監視スレッド開始")
+        bmz_signature = None
         while self.is_running:
             try:
                 if self.database_accessor.is_valid():
+                    if self.database_accessor.player_mode == "bmz":
+                        # コース結果は通常曲のscore_historyと独立して保存される。
+                        _, score_db, library_db, _ = self.get_walkure_paths()
+                        signature = tuple(
+                            self.walkure_calculator.sqlite_signature(path) if os.path.isfile(path) else None
+                            for path in (score_db, library_db)
+                        )
+                        if bmz_signature is not None and signature != bmz_signature:
+                            self.request_walkure_update()
+                        bmz_signature = signature
+                    else:
+                        bmz_signature = None
                     if self.database_accessor.reload_db():
                         self.update_db_status()
                         self.database_accessor.read_one_result()
@@ -862,7 +892,8 @@ class MainWindow:
                         self.database_accessor.manage_results.save()
                         self.database_accessor.manage_results.write_history_xml()
                         self.database_accessor.manage_results.write_updates_xml()
-                        self.request_walkure_update()
+                        if self.database_accessor.player_mode != "bmz":
+                            self.request_walkure_update()
                         logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
                         self.update_stats_gui()
                         logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
@@ -1058,6 +1089,8 @@ class MainWindow:
         self.obs_manager.set_config(self.config)
         logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
         if reload_database:
+            self.walkure_report = None
+            self.walkure_rating_var.set("計算中...")
             self.database_accessor.set_config(self.config, reload_db=True)
             logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
         self.update_db_status()
@@ -1311,7 +1344,7 @@ class MainWindow:
 
         # tweet
         if self.config.enable_autotweet:
-            self.database_accessor.manage_results.tweet_summary()
+            self.tweet_daily_summary()
         
         # ウィンドウ位置を保存
         self.save_window_position()

@@ -30,6 +30,9 @@ class SettingsWindow:
         self.websocket_password_var = tk.StringVar(value=self.config.websocket_password)
         self.enable_websocket_var = tk.BooleanVar(value=self.config.enable_websocket)
         self.enable_autotweet_var = tk.BooleanVar(value=self.config.enable_autotweet)
+        self.enable_tweet_walkure_rating_var = tk.BooleanVar(
+            value=self.config.enable_tweet_walkure_rating
+        )
         self.enable_judge_var = tk.BooleanVar(value=self.config.enable_judge)
         self.enable_folder_updates_var = tk.BooleanVar(
             value=self.config.enable_folder_updates
@@ -90,6 +93,11 @@ class SettingsWindow:
             variable=self.enable_autotweet_var,
         )
         self.enable_autotweet_cb.pack(anchor=tk.W, pady=(0, 10))
+        ttk.Checkbutton(
+            tweet_frame,
+            text="発狂BMSリコメンド値を含む",
+            variable=self.enable_tweet_walkure_rating_var,
+        ).pack(anchor=tk.W, pady=(0, 10))
         # 判定内訳のon/off
         self.enable_judge_cb = ttk.Checkbutton(
             tweet_frame,
@@ -533,6 +541,7 @@ class SettingsWindow:
             self.config.websocket_password = self.websocket_password_var.get()
             self.config.enable_websocket = self.enable_websocket_var.get()
             self.config.enable_autotweet = self.enable_autotweet_var.get()
+            self.config.enable_tweet_walkure_rating = self.enable_tweet_walkure_rating_var.get()
             self.config.enable_judge = self.enable_judge_var.get()
             self.config.enable_folder_updates = self.enable_folder_updates_var.get()
             self.config.autoload_offset = self.autoload_offset_var.get()

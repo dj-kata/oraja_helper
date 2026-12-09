@@ -6,6 +6,8 @@ import bz2
 import glob
 import datetime
 import os
+import tempfile
+from contextlib import contextmanager
 import re
 import sqlite3
 import tomllib
@@ -525,6 +527,10 @@ class ManageResults:
                 f"sha256:{result.sha256[:10]}, score:{result.score}, replace:{replace_duplicate}"
             )
             if replace_duplicate:
+                # 同一プレイの再受信。更新前の値は最初の登録から引き継ぐ。
+                result.pre_lamp = duplicate.pre_lamp
+                result.pre_score = duplicate.pre_score
+                result.pre_bp = duplicate.pre_bp
                 if duplicate in self.all_results:
                     self.all_results[self.all_results.index(duplicate)] = result
                 self.rebuild_today_results()
@@ -602,8 +608,25 @@ class ManageResults:
                 f.write('    </Result>\n')
             f.write("</Items>\n")
 
+    @staticmethod
+    @contextmanager
+    def _atomic_xml_output(outfile):
+        target = Path(outfile)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=target.parent,
+                prefix=f".{target.name}.", suffix=".tmp", delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                yield stream
+            os.replace(temporary, target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
     def write_updates_xml(self, outfile='updates.xml'):
-        with open(outfile, 'w', encoding='utf-8') as f:
+        with self._atomic_xml_output(outfile) as f:
             f.write(f'<?xml version="1.0" encoding="utf-8"?>\n')
             f.write("<Items>\n")
             f.write(f"    <date>{self.start_time.year}/{self.start_time.month:02d}/{self.start_time.day:02d}</date>\n")
@@ -619,8 +642,7 @@ class ManageResults:
                 f.write(f'    <playtime>{str(self.playtime).split(".")[0]}</playtime>\n')
                 f.write(f'    <pace>{int(3600*self.notes/self.playtime.seconds)}</pace>\n')
 
-            for k in self.today_updates.keys():
-                r = self.today_updates[k]
+            for r in list(self.today_updates.values()):
                 if not r.is_valid():
                     logger.debug(f"invalid data! skipped")
                     continue
@@ -648,7 +670,7 @@ class ManageResults:
                 f.write('    </Result>\n')
             f.write("</Items>\n")
 
-    def tweet_summary(self):
+    def tweet_summary(self, walkure_rating=None):
         """本日の統計情報をツイートする
         """
         target_results = []
@@ -675,6 +697,8 @@ class ManageResults:
             msg += f"uptime: {str(ontime).split('.')[0]}, playtime: {str(self.playtime).split('.')[0]}, pace: {pace:,}notes/h\n"
         else:
             msg += f"uptime: {str(ontime).split('.')[0]}\n"
+        if self.config.enable_tweet_walkure_rating and walkure_rating is not None:
+            msg += f"発狂BMS: ★{walkure_rating:.2f}\n"
         # フォルダごとのランプ更新数
         if self.config.enable_folder_updates:
             lamps = ['', '', '', '', 'E', 'C', 'H', 'EXH', 'FC', 'P', 'MAX']

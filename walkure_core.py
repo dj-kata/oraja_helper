@@ -1,4 +1,4 @@
-"""Walkure Offline compatible recommendation calculation for beatoraja.
+"""Walkure Offline compatible recommendation calculation for beatoraja and BMZ Player.
 
 The IRT formula and bundled model are ported from walkure-offline.  The
 calculator deliberately has no GUI dependencies so it can run on a worker
@@ -16,6 +16,7 @@ import re
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 
@@ -40,7 +41,12 @@ THETA_MIN = -20.0
 THETA_MAX = 20.0
 BISECTION_EPSILON = 1.0e-6
 MODEL_FILENAME = "walkure-recommendation-model.json.gz"
-CACHE_SCHEMA = 2
+CACHE_SCHEMA = 5
+BMZ_LAMPS = {
+    "Failed": "failed", "AssistEasy": "failed", "LightAssistEasy": "failed",
+    "Easy": "easy", "Normal": "normal", "Hard": "hard", "ExHard": "hard",
+    "FullCombo": "fullCombo", "Perfect": "fullCombo", "Max": "fullCombo",
+}
 COURSE_NAME_RE = re.compile(
     r"^GENOCIDE 2018 (?:発狂(?:初段|二段|三段|四段|五段|六段|七段|八段|九段|十段|皆伝)|overjoy)$",
     re.IGNORECASE,
@@ -250,27 +256,37 @@ class WalkureCalculator:
         stat = path.stat()
         return [str(path.resolve()), stat.st_size, stat.st_mtime_ns]
 
-    def source_key(self, score_db_path, songdata_db_path, table_dir) -> dict:
+    @classmethod
+    def sqlite_signature(cls, path):
+        path = Path(path)
+        signature = cls._file_signature(path)
+        try:
+            wal_signature = cls._file_signature(path.with_name(path.name + "-wal"))
+        except FileNotFoundError:
+            wal_signature = None
+        return [signature, wal_signature]
+
+    def source_key(self, score_db_path, songdata_db_path, table_dir, player_mode="beatoraja") -> dict:
         score_path = Path(score_db_path)
         song_path = Path(songdata_db_path)
-        table_path = Path(table_dir)
         table_signatures = []
-        if table_path.exists():
-            for path in sorted(table_path.glob("*.bmt")):
+        if player_mode == "beatoraja":
+            for path in sorted(Path(table_dir).glob("*.bmt")):
                 table_signatures.append(self._file_signature(path))
         return {
             "schema": CACHE_SCHEMA,
-            "score": self._file_signature(score_path),
-            "songdata": self._file_signature(song_path),
+            "playerMode": player_mode,
+            "score": self.sqlite_signature(score_path),
+            "songdata": self.sqlite_signature(song_path),
             "tables": table_signatures,
             "model": self._file_signature(self.model_path),
         }
 
-    def load_cached_report(self, score_db_path, songdata_db_path, table_dir):
+    def load_cached_report(self, source_key):
         try:
             with self.cache_path.open("r", encoding="utf-8") as stream:
                 payload = json.load(stream)
-            if payload.get("sourceKey") != self.source_key(score_db_path, songdata_db_path, table_dir):
+            if payload.get("sourceKey") != source_key:
                 return None
             report = payload.get("report")
             if isinstance(report, dict):
@@ -306,19 +322,21 @@ class WalkureCalculator:
                 required.update(chain[index:index + 32] for index in range(0, 128, 32))
         return required
 
-    def _load_md5_to_sha256s(self, songdata_db_path: Path) -> dict[str, set[str]]:
-        signature = tuple(self._file_signature(songdata_db_path))
+    def _load_md5_to_sha256s(self, songdata_db_path: Path, player_mode) -> dict[str, set[str]]:
+        signature = (player_mode, self.sqlite_signature(songdata_db_path))
         if self._song_mapping_key == signature and self._md5_to_sha256s is not None:
             return self._md5_to_sha256s
 
         required = sorted(self._required_md5s())
         mapping = {}
-        with self._readonly_connection(songdata_db_path) as connection:
+        table = "charts" if player_mode == "bmz" else "song"
+        md5_column = "md5" if player_mode == "bmz" else "lower(md5)"
+        with closing(self._readonly_connection(songdata_db_path)) as connection:
             for offset in range(0, len(required), 500):
                 values = required[offset:offset + 500]
                 placeholders = ",".join("?" for _ in values)
                 rows = connection.execute(
-                    f"SELECT lower(md5), lower(sha256) FROM song WHERE lower(md5) IN ({placeholders})",
+                    f"SELECT lower(md5), lower(sha256) FROM {table} WHERE {md5_column} IN ({placeholders})",
                     values,
                 )
                 for md5, sha256 in rows:
@@ -331,7 +349,7 @@ class WalkureCalculator:
     @staticmethod
     def _load_best_score_lamps(score_db_path: Path) -> dict[str, str]:
         lamps = {}
-        with WalkureCalculator._readonly_connection(score_db_path) as connection:
+        with closing(WalkureCalculator._readonly_connection(score_db_path)) as connection:
             for hash_value, clear_value in connection.execute("SELECT lower(sha256), clear FROM score"):
                 lamp = normalize_beatoraja_lamp(clear_value)
                 if not hash_value or not lamp:
@@ -365,16 +383,81 @@ class WalkureCalculator:
                     courses["".join(hashes)] = {"name": name, "md5s": hashes}
         return courses
 
-    def build_matched_scores(self, score_db_path, songdata_db_path, table_dir) -> dict[str, dict]:
+    @staticmethod
+    def _record_lamp(lamps, key, lamp):
+        if lamp and LAMP_ORDINAL[lamp] > LAMP_ORDINAL.get(lamps.get(key), 0):
+            lamps[key] = lamp
+
+    def _load_bmz_scores_and_courses(self, score_path, library_path, sha_to_md5):
+        courses = {}
+        registered = {}
+        with closing(self._readonly_connection(library_path)) as conn:
+            if conn.execute("PRAGMA table_info(course_entries)").fetchall():
+                rows = conn.execute("""
+                    SELECT c.source, c.course_key, c.title,
+                           lower(e.md5), lower(coalesce(nullif(e.sha256, ''), ch.sha256))
+                    FROM courses c JOIN course_entries e ON e.course_id = c.id
+                    LEFT JOIN charts ch ON ch.id = e.chart_id
+                    WHERE c.kind = 'dan' AND c.gauge_constraint = 'lr2'
+                    ORDER BY c.id, e.position
+                """)
+                for source, key, name, md5, sha in rows:
+                    if COURSE_NAME_RE.fullmatch(name):
+                        registered.setdefault((source, key, name), []).append((md5 or sha_to_md5.get(sha), sha))
+        identities = {}
+        for (source, key, name), charts in registered.items():
+            md5s, shas = zip(*charts)
+            if len(md5s) == 4 and all(md5s):
+                chain = "".join(md5s)
+                identities[source, key, name] = chain
+                courses[chain] = {"name": name, "md5s": md5s, "sha256s": shas}
+
+        lamps = {}
+        with closing(self._readonly_connection(score_path)) as conn:
+            for sha, clear in conn.execute("SELECT lower(chart_sha256), clear_type FROM score_best"):
+                self._record_lamp(lamps, sha, BMZ_LAMPS.get(clear))
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(course_scores)")}
+            if columns and identities:
+                replay_filter = "WHERE replay_only = 0" if "replay_only" in columns else ""
+                rows = conn.execute(f"""
+                    SELECT source, course_key, title, chart_sha256s_json, clear_type
+                    FROM course_scores {replay_filter}
+                """)
+                for source, key, name, raw_hashes, clear in rows:
+                    expected = identities.get((source, key, name))
+                    if expected is None:
+                        continue
+                    try:
+                        shas = json.loads(raw_hashes)
+                    except (TypeError, ValueError):
+                        continue
+                    if (
+                        not isinstance(shas, list) or len(shas) != 4
+                        or not all(isinstance(sha, str) for sha in shas)
+                    ):
+                        continue
+                    shas = [sha.lower() for sha in shas]
+                    md5s = [sha_to_md5.get(sha) for sha in shas]
+                    if all(md5s) and "".join(md5s) == expected:
+                        self._record_lamp(lamps, "".join(shas), BMZ_LAMPS.get(clear))
+        return lamps, courses
+
+    def build_matched_scores(self, score_db_path, songdata_db_path, table_dir, *,
+                             player_mode="beatoraja") -> dict[str, dict]:
         entries = self.load_model()
-        md5_to_shas = self._load_md5_to_sha256s(Path(songdata_db_path))
-        score_lamps = self._load_best_score_lamps(Path(score_db_path))
-        genocide_courses = self._load_genocide_courses(Path(table_dir))
+        md5_to_shas = self._load_md5_to_sha256s(Path(songdata_db_path), player_mode)
         sha_to_md5 = {
             sha256: md5
             for md5, sha256s in md5_to_shas.items()
             for sha256 in sha256s
         }
+        if player_mode == "bmz":
+            score_lamps, genocide_courses = self._load_bmz_scores_and_courses(
+                Path(score_db_path), Path(songdata_db_path), sha_to_md5
+            )
+        else:
+            score_lamps = self._load_best_score_lamps(Path(score_db_path))
+            genocide_courses = self._load_genocide_courses(Path(table_dir))
         course_lamps = {}
         course_score_hashes = {}
         for score_hash, lamp in score_lamps.items():
@@ -398,12 +481,13 @@ class WalkureCalculator:
         for md5_chain, course in genocide_courses.items():
             score_hash = course_score_hashes.get(md5_chain)
             if score_hash is None:
+                installed = course.get("sha256s", (None,) * 4)
                 component_shas = [
-                    sorted(md5_to_shas.get(md5, ()))
-                    for md5 in course["md5s"]
+                    sha or min(md5_to_shas.get(md5, ()), default=None)
+                    for md5, sha in zip(course["md5s"], installed)
                 ]
                 if all(component_shas):
-                    score_hash = "".join(values[0] for values in component_shas)
+                    score_hash = "".join(component_shas)
             if score_hash:
                 course_rian_hashes[md5_chain] = hashlib.sha256(
                     (course["name"] + score_hash).encode("utf-8")
@@ -430,17 +514,20 @@ class WalkureCalculator:
                 matched[model_md5] = {"clearLamp": lamp, "modelEntry": entry}
         return matched
 
-    def calculate(self, score_db_path, songdata_db_path, table_dir, use_cache: bool = True) -> dict:
-        source_key = self.source_key(score_db_path, songdata_db_path, table_dir)
+    def calculate(self, score_db_path, songdata_db_path, table_dir, use_cache: bool = True, *,
+                  player_mode="beatoraja") -> dict:
+        source_key = self.source_key(score_db_path, songdata_db_path, table_dir, player_mode)
         if use_cache:
-            cached = self.load_cached_report(score_db_path, songdata_db_path, table_dir)
+            cached = self.load_cached_report(source_key)
             if cached is not None:
                 cached["cacheHit"] = True
                 return cached
 
         started_at = time.monotonic()
         entries = self.load_model()
-        matched = self.build_matched_scores(score_db_path, songdata_db_path, table_dir)
+        matched = self.build_matched_scores(
+            score_db_path, songdata_db_path, table_dir, player_mode=player_mode,
+        )
         observations = list(matched.values())
         player_rating = estimate_player_rating(observations)
         report = {
