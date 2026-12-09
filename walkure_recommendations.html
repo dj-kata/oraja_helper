@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>発狂BMS リコメンド</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Yu Gothic UI", "Meiryo", sans-serif; }
+    body { margin: 0; background: #111827; color: #e5e7eb; }
+    header { position: sticky; top: 0; z-index: 2; padding: 18px 24px; background: rgba(17,24,39,.96); border-bottom: 1px solid #374151; }
+    h1 { display: inline; margin: 0 20px 0 0; font-size: 23px; }
+    #rating { color: #facc15; font-size: 25px; font-weight: 800; }
+    #summary { margin-top: 7px; color: #9ca3af; font-size: 13px; }
+    nav { display: flex; gap: 8px; margin: 16px 24px 0; }
+    button { padding: 9px 18px; border: 1px solid #4b5563; border-radius: 7px; background: #1f2937; color: #e5e7eb; cursor: pointer; }
+    button.active { border-color: #60a5fa; background: #1d4ed8; }
+    main { padding: 14px 24px 28px; }
+    .filters { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+    input { min-width: 300px; padding: 8px 10px; border: 1px solid #4b5563; border-radius: 6px; background: #111827; color: #f9fafb; }
+    .count { color: #9ca3af; }
+    table { width: 100%; border-collapse: collapse; background: #1f2937; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid #374151; text-align: left; }
+    th { position: sticky; top: 84px; background: #273449; color: #bfdbfe; }
+    tr:hover { background: #26354a; }
+    .title-link { color: #e5e7eb; font-weight: 650; text-decoration: none; text-underline-offset: 3px; }
+    .title-link:hover { color: #93c5fd; text-decoration: underline; }
+    .course .title-link { color: #f9a8d4; }
+    .lamp { display: inline-block; font-weight: 850; letter-spacing: .02em; text-shadow: 0 0 7px currentColor; }
+    .lamp-none, .lamp-failed { color: #9ca3af; text-shadow: none; }
+    .lamp-easy { color: #b7f34a; }
+    .lamp-normal { color: #5ddcff; }
+    .lamp-hard { color: #ff5263; }
+    .lamp-fullCombo {
+      color: transparent;
+      background: linear-gradient(90deg, #ff5b5b, #ffd95b, #72f072, #58d8ff, #8f7cff, #ff71d4, #ff5b5b);
+      background-size: 220% 100%;
+      background-clip: text;
+      -webkit-background-clip: text;
+      filter: drop-shadow(0 0 4px rgba(255,255,255,.35));
+      animation: rainbow 3.5s linear infinite;
+    }
+    .lamp-arrow { margin: 0 .45em; color: #6b7280; }
+    @keyframes rainbow { to { background-position: 220% 0; } }
+    .rate { font-variant-numeric: tabular-nums; font-weight: 700; color: #86efac; }
+    .reverse .rate { color: #fca5a5; }
+    .empty { padding: 35px; text-align: center; color: #9ca3af; }
+    @media (max-width: 760px) { input { min-width: 160px; } th, td { padding: 8px 6px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>発狂BMS リコメンド</h1><span id="rating">★--</span>
+    <div id="summary"></div>
+  </header>
+  <nav>
+    <button id="recommend-tab" class="active">リコメンド</button>
+    <button id="reverse-tab">逆リコメンド</button>
+  </nav>
+  <main>
+    <div class="filters">
+      <input id="filter" type="search" placeholder="曲名・難易度・ランプで絞り込み">
+      <span id="count" class="count"></span>
+    </div>
+    <div id="content"></div>
+  </main>
+  <script src="walkure_recommendations_data.js"></script>
+  <script>
+    (() => {
+      const report = window.__ORAJA_HELPER_WALKURE__;
+      const labels = { failed: "FAILED", easy: "EASY", normal: "NORMAL", hard: "HARD", fullCombo: "FULL COMBO" };
+      let mode = "recommend";
+      const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+      const level = entry => {
+        const levels = entry.difficultyTableLevels || {};
+        if (levels.insane) return "★" + levels.insane;
+        if (levels.overjoy) return "★★" + levels.overjoy;
+        if (levels.dan) return "段位 " + levels.dan;
+        return "-";
+      };
+      const rows = () => mode === "recommend" ? report.recommendation : report.reverseRecommendation;
+      const lampHtml = lamp => {
+        const key = lamp || "none";
+        const label = lamp ? labels[lamp] : "NO PLAY";
+        return `<span class="lamp lamp-${escapeHtml(key)}">${escapeHtml(label)}</span>`;
+      };
+      const rianUrl = entry => {
+        const sha256 = String(entry.sha256 || "").toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(sha256)) return "";
+        return entry.entryType === "course"
+          ? `https://rianir.halfmoon.jp/ranking/course_ranking?sha256=${sha256}`
+          : `https://rianir.halfmoon.jp/ranking?sha256=${sha256}`;
+      };
+      function render() {
+        const query = document.getElementById("filter").value.trim().toLowerCase();
+        const filtered = rows().filter(row => JSON.stringify(row).toLowerCase().includes(query));
+        document.getElementById("count").textContent = `${filtered.length} / ${rows().length} 件`;
+        if (!filtered.length) {
+          document.getElementById("content").innerHTML = '<div class="empty">該当する楽曲はありません。</div>';
+          return;
+        }
+        const body = filtered.map(row => {
+          const entry = row.chartEntry;
+          const currentLamp = mode === "recommend" ? row.currentClearLamp : row.clearLamp;
+          const transition = mode === "recommend"
+            ? `${lampHtml(currentLamp)}<span class="lamp-arrow">→</span>${lampHtml(row.targetClearLamp)}`
+            : lampHtml(currentLamp);
+          const difficulty = row.clearDifficultyStarRating == null ? "-" : `★${Number(row.clearDifficultyStarRating).toFixed(2)}`;
+          const url = rianUrl(entry);
+          const title = url
+            ? `<a class="title-link" href="${url}" target="_blank" rel="noopener noreferrer">${escapeHtml(entry.name)}</a>`
+            : `<span>${escapeHtml(entry.name)}</span>`;
+          return `<tr class="${entry.entryType === "course" ? "course" : ""}"><td>${escapeHtml(level(entry))}</td><td>${title}</td><td>${transition}</td><td>${difficulty}</td><td class="rate">${Number(row.recommendationProbabilityPercent).toFixed(2)}%</td></tr>`;
+        }).join("");
+        document.getElementById("content").className = mode === "reverse" ? "reverse" : "";
+        document.getElementById("content").innerHTML = `<table><thead><tr><th>難易度</th><th>楽曲・コース</th><th>ランプ</th><th>クリア難度</th><th>リコメン度</th></tr></thead><tbody>${body}</tbody></table>`;
+      }
+      if (!report || !report.playerRating) {
+        document.getElementById("content").innerHTML = '<div class="empty">リコメンドデータがありません。アプリを起動して計算完了後に開いてください。</div>';
+        return;
+      }
+      document.getElementById("rating").textContent = `★${Number(report.playerRating.playerStarRating).toFixed(2)}`;
+      document.getElementById("summary").textContent = `モデル一致 ${report.matchedScoreCount}件（段位 ${report.matchedCourseCount}件） / リコメンド ${report.recommendation.length}件 / 逆リコメンド ${report.reverseRecommendation.length}件`;
+      document.getElementById("filter").addEventListener("input", render);
+      document.getElementById("recommend-tab").addEventListener("click", () => { mode = "recommend"; document.getElementById("recommend-tab").classList.add("active"); document.getElementById("reverse-tab").classList.remove("active"); render(); });
+      document.getElementById("reverse-tab").addEventListener("click", () => { mode = "reverse"; document.getElementById("reverse-tab").classList.add("active"); document.getElementById("recommend-tab").classList.remove("active"); render(); });
+      render();
+    })();
+  </script>
+</body>
+</html>

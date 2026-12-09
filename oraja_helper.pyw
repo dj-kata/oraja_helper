@@ -1,9 +1,11 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
 import threading
+import queue
 import subprocess
 import time
 import os, sys
+import webbrowser
 import tempfile
 import sys
 import base64
@@ -18,6 +20,7 @@ from dataclass import *
 from pickle_converter import *
 from named_pipe_receiver import NamedPipeLineReceiver
 from pipe_events import accepts_pipe_event
+from walkure_core import WalkureCalculator
 import requests
 from bs4 import BeautifulSoup
 
@@ -150,6 +153,12 @@ class MainWindow:
         self.screen_monitoring_thread = None
         self.named_pipe_receiver = None
         self.use_named_pipe = False
+        self.walkure_calculator = WalkureCalculator()
+        self.walkure_update_running = False
+        self.walkure_update_pending = False
+        self.walkure_update_lock = threading.Lock()
+        self.walkure_result_queue = queue.Queue()
+        self.walkure_report = None
         
         # 監視データ
         self.file_exists = False
@@ -174,6 +183,7 @@ class MainWindow:
         self.restore_window_position()
         self.start_all_threads()
         self.update_display()
+        self.root.after(200, self.drain_walkure_updates)
         self.check_updates()
         self.update_db_status()
         
@@ -271,8 +281,8 @@ class MainWindow:
     def setup_ui(self):
         """UIの初期設定"""
         self.root.title(f"oraja_helper")
-        self.root.geometry("550x350")
-        self.root.minsize(550,350)    # 最小サイズも調整
+        self.root.geometry("550x390")
+        self.root.minsize(550,390)    # 最小サイズも調整
         
         # メニューバー
         menubar = tk.Menu(self.root)
@@ -339,6 +349,18 @@ class MainWindow:
         self.score_rate_var = tk.StringVar(value='0.00%')
         self.score_rate_label = ttk.Label(main_frame, textvariable=self.score_rate_var, font=("Arial", 12, "bold"))
         self.score_rate_label.grid(row=7, column=1, sticky=tk.W, padx=(10, 0), pady=5)
+
+        # Walkure Offline互換 発狂BMSリコメンド
+        ttk.Label(main_frame, text="発狂BMS recommend:").grid(row=8, column=0, sticky=tk.W, pady=5)
+        self.walkure_rating_var = tk.StringVar(value="-")
+        self.walkure_rating_label = ttk.Label(
+            main_frame,
+            textvariable=self.walkure_rating_var,
+            font=("Arial", 12, "bold", "underline"),
+            cursor="hand2",
+        )
+        self.walkure_rating_label.grid(row=8, column=1, sticky=tk.W, padx=(10, 0), pady=5)
+        self.walkure_rating_label.bind("<Button-1>", self.open_walkure_report)
         
         # ステータスバー
         status_frame = ttk.Frame(self.root)
@@ -352,6 +374,95 @@ class MainWindow:
         main_frame.columnconfigure(1, weight=1)
         
         self.update_config_display()
+
+    def get_walkure_paths(self):
+        """Walkure計算に必要なbeatorajaのDBと難易度表パスを返す。"""
+        if self.config.player_mode != "beatoraja":
+            raise ValueError("発狂BMSリコメンドはbeatoraja選択時のみ利用できます。")
+        score_db = self.database_accessor.db_score
+        songdata_db = self.database_accessor.db_songdata
+        table_dir = os.path.join(self.config.oraja_path, "table")
+        for path in (score_db, songdata_db):
+            if not path or not os.path.exists(path):
+                raise FileNotFoundError(f"リコメンド計算用DBが見つかりません: {path}")
+        return score_db, songdata_db, table_dir
+
+    def request_walkure_update(self):
+        """重複計算をまとめ、バックグラウンドで最新のリコメンド値を求める。"""
+        if self.config.player_mode != "beatoraja":
+            self.walkure_result_queue.put(("unsupported", None))
+            return
+        with self.walkure_update_lock:
+            if self.walkure_update_running:
+                self.walkure_update_pending = True
+                return
+            self.walkure_update_running = True
+        self.walkure_result_queue.put(("started", None))
+        threading.Thread(target=self.walkure_update_worker, daemon=True).start()
+
+    def walkure_update_worker(self):
+        try:
+            score_db, songdata_db, table_dir = self.get_walkure_paths()
+            report = self.walkure_calculator.calculate(score_db, songdata_db, table_dir)
+            self.walkure_result_queue.put(("done", report))
+        except Exception as error:
+            logger.error("発狂BMSリコメンド計算失敗\n%s", traceback.format_exc())
+            self.walkure_result_queue.put(("error", str(error)))
+
+    def finish_walkure_update(self):
+        with self.walkure_update_lock:
+            rerun = self.walkure_update_pending
+            self.walkure_update_running = False
+            self.walkure_update_pending = False
+        if rerun and self.is_running:
+            self.request_walkure_update()
+
+    def drain_walkure_updates(self):
+        """ワーカースレッドからの結果をTkメインスレッドで反映する。"""
+        while True:
+            try:
+                event, payload = self.walkure_result_queue.get_nowait()
+            except queue.Empty:
+                break
+            if event == "started":
+                if self.walkure_report is None:
+                    self.walkure_rating_var.set("計算中...")
+            elif event == "done":
+                self.walkure_report = payload
+                rating = payload["playerRating"]["playerStarRating"]
+                self.walkure_rating_var.set(f"★{rating:.2f}")
+                self.walkure_rating_label.config(foreground="#b8860b")
+                self.status_var.set(
+                    f"発狂BMSリコメンド更新: ★{rating:.2f} "
+                    f"(段位{payload['matchedCourseCount']}件を反映)"
+                )
+                self.finish_walkure_update()
+            elif event == "error":
+                if self.walkure_report is None:
+                    self.walkure_rating_var.set("取得失敗")
+                self.status_var.set(f"発狂BMSリコメンド計算失敗: {payload}")
+                self.finish_walkure_update()
+            elif event == "unsupported":
+                self.walkure_report = None
+                self.walkure_rating_var.set("beatorajaのみ")
+        if self.is_running:
+            self.root.after(250, self.drain_walkure_updates)
+
+    def open_walkure_report(self, _event=None):
+        if self.walkure_report is None or not self.walkure_calculator.report_data_path.exists():
+            messagebox.showinfo(
+                "発狂BMSリコメンド",
+                "リコメンド計算の完了後に一覧を開けます。",
+            )
+            return
+        if not self.walkure_calculator.report_html_path.exists():
+            messagebox.showerror(
+                "発狂BMSリコメンド",
+                f"一覧HTMLが見つかりません。\n{self.walkure_calculator.report_html_path}",
+            )
+            return
+        webbrowser.open(self.walkure_calculator.report_html_path.resolve().as_uri())
+        self.status_var.set("発狂BMSリコメンド一覧をブラウザで開きました")
     
     def start_all_threads(self):
         """全スレッドを開始"""
@@ -443,6 +554,7 @@ class MainWindow:
                 self.database_accessor.manage_results.write_updates_xml()
                 self.root.after(0, self.update_stats_gui)
                 self.database_accessor.reload_db()
+                self.request_walkure_update()
 
         if event == "song_play_end" and data.get("playEndMetrics"):
             self.apply_play_end_metrics(data)
@@ -715,6 +827,7 @@ class MainWindow:
                         self.database_accessor.manage_results.save()
                         self.database_accessor.manage_results.write_history_xml()
                         self.database_accessor.manage_results.write_updates_xml()
+                        self.request_walkure_update()
                         logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
                         self.update_stats_gui()
                         logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
@@ -912,6 +1025,7 @@ class MainWindow:
         self.database_accessor.set_config(self.config, reload_db=True)
         logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
         self.update_db_status()
+        self.root.after(100, self.request_walkure_update)
 
         # 設定画面で更新される可能性があるため、DataBaseAccessorをリロードしておく
         self.database_accessor.manage_results.load()

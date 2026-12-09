@@ -7,3 +7,4 @@ build/*
 */*.egg-info/*
 .venv/*
 .codex-venv/
+walkure_recommendations_data.js

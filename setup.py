@@ -21,6 +21,15 @@ for asset_file in [
     if asset_file.exists():
         include_files.append((str(asset_file), str(asset_file)))
 
+# 発狂BMSリコメンドのWalkureモデル
+walkure_model = Path("static/walkure-recommendation-model.json.gz")
+if walkure_model.exists():
+    include_files.append((str(walkure_model), str(walkure_model)))
+
+third_party_notices = Path("THIRD_PARTY_NOTICES.md")
+if third_party_notices.exists():
+    include_files.append((str(third_party_notices), str(third_party_notices)))
+
 # アイコンファイル
 if os.path.exists("src/icon.ico"):
     include_files.append(("src/icon.ico", "src/icon.ico"))
@@ -64,6 +73,7 @@ build_exe_options = {
         "dataclass",
         "named_pipe_receiver",
         "pipe_events",
+        "walkure_core",
         "obs_control",
         "pickle_converter",
         "settings",
