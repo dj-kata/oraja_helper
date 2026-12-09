@@ -190,11 +190,7 @@ class MainWindow:
         # WebSocket自動接続開始
         if self.config.enable_websocket:
             self.obs_manager.start_auto_reconnect()
-            for i in range(20):
-                if self.obs_manager.is_connected:
-                    self.execute_obs_trigger("app_start")
-                    break
-                time.sleep(0.5)
+            self.root.after(0, self.wait_for_obs_startup)
         
     def get_latest_version(self):
         """GitHubから最新版のバージョンを取得する。
@@ -204,7 +200,8 @@ class MainWindow:
         """
         ret = None
         url = 'https://github.com/dj-kata/oraja_helper/tags'
-        r = requests.get(url)
+        r = requests.get(url, timeout=(3, 5))
+        r.raise_for_status()
         soup = BeautifulSoup(r.text,features="html.parser")
         for tag in soup.find_all('a'):
             if 'releases/tag/v.' in tag['href']:
@@ -213,7 +210,25 @@ class MainWindow:
         return ret
 
     def check_updates(self, always_disp_dialog=False):
-        ver = self.get_latest_version()
+        """更新確認をバックグラウンドで行い、起動とGUI操作を止めない。"""
+        if always_disp_dialog:
+            self.status_var.set("アップデートを確認中...")
+        thread = threading.Thread(
+            target=self.check_updates_worker,
+            args=(always_disp_dialog,),
+            daemon=True,
+        )
+        thread.start()
+
+    def check_updates_worker(self, always_disp_dialog=False):
+        try:
+            ver = self.get_latest_version()
+            self.walkure_result_queue.put(("version_done", (ver, always_disp_dialog)))
+        except Exception as error:
+            logger.warning("アップデート確認失敗: %s", error)
+            self.walkure_result_queue.put(("version_error", (str(error), always_disp_dialog)))
+
+    def on_version_check_done(self, ver, always_disp_dialog=False):
         if (ver != SWVER) and (ver is not None):
             logger.info(f'現在のバージョン: {SWVER}, 最新版:{ver}')
             ans = tk.messagebox.askquestion('バージョン更新',f'アップデートが見つかりました。\n\n{SWVER} -> {ver}\n\nアプリを終了して更新します。', icon='warning')
@@ -229,7 +244,15 @@ class MainWindow:
             if always_disp_dialog:
                 messagebox.showinfo("oraja_helper", f'お使いのバージョンは最新です({SWVER})')
 
-        # アプリ起動時のOBS制御実行
+    def wait_for_obs_startup(self, remaining=20):
+        """OBS接続をTkタイマーで待ち、メインスレッドをsleepさせない。"""
+        if not self.is_running or not self.config.enable_websocket:
+            return
+        if self.obs_manager.is_connected:
+            self.execute_obs_trigger("app_start")
+        elif remaining > 0:
+            self.root.after(500, self.wait_for_obs_startup, remaining - 1)
+
     def get_resource_path(self, relative_path):
         """埋め込みリソースのパスを取得"""
         try:
@@ -373,7 +396,8 @@ class MainWindow:
         self.root.rowconfigure(0, weight=1)
         main_frame.columnconfigure(1, weight=1)
         
-        self.update_config_display()
+        # __init__ですでにDBを設定済みなので、初期表示では再ロードしない。
+        self.update_config_display(reload_database=False)
 
     def get_walkure_paths(self):
         """Walkure計算に必要なbeatorajaのDBと難易度表パスを返す。"""
@@ -445,6 +469,17 @@ class MainWindow:
             elif event == "unsupported":
                 self.walkure_report = None
                 self.walkure_rating_var.set("beatorajaのみ")
+            elif event == "version_done":
+                version, always_disp_dialog = payload
+                self.on_version_check_done(version, always_disp_dialog)
+            elif event == "version_error":
+                error, always_disp_dialog = payload
+                if always_disp_dialog:
+                    messagebox.showwarning(
+                        "アップデート確認",
+                        f"アップデート情報を取得できませんでした。\n\n{error}",
+                    )
+                self.status_var.set("アップデート確認失敗")
         if self.is_running:
             self.root.after(250, self.drain_walkure_updates)
 
@@ -1010,7 +1045,7 @@ class MainWindow:
         self.notes_var.set(str(self.database_accessor.manage_results.notes))
         self.score_rate_var.set(f"{self.database_accessor.manage_results.score_rate:.2f}%")
 
-    def update_config_display(self):
+    def update_config_display(self, reload_database=True):
         """設定情報の表示を更新"""
         # 設定の更新
         self.config.load_config()
@@ -1022,8 +1057,9 @@ class MainWindow:
         )
         self.obs_manager.set_config(self.config)
         logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
-        self.database_accessor.set_config(self.config, reload_db=True)
-        logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
+        if reload_database:
+            self.database_accessor.set_config(self.config, reload_db=True)
+            logger.info(f"added! len(all_results):{len(self.database_accessor.manage_results.all_results)}, len(today_results):{len(self.database_accessor.manage_results.today_results)}")
         self.update_db_status()
         self.root.after(100, self.request_walkure_update)
 
