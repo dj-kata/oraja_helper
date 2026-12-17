@@ -19,7 +19,7 @@ https://x.com/cold_planet_/status/1964573250895434226
 # 設定方法
 1. [releaseページ](https://github.com/dj-kata/oraja_helper/releases)から一番上のoraja_helper.zipをDLし、好きなフォルダに解凍する
 2. oraja_helper.exeを実行する
-3. メニューバー->settingsで使用するプレイヤーを選び、パスを指定する。beatorajaは本体とプレーヤーフォルダ、BMZ Playerは本体フォルダを指定する
+3. メニューバーのsettingsで使用するプレイヤーを選ぶ。beatorajaは本体とプレーヤーフォルダを指定する。BMZ Playerは下記の手順を参照
 4. 必要に応じて、過去ログを取得する。(beatorajaでは月のノーツ数計算などに利用可能だが、連奏した曲などは取得不可。BMZ Playerでは`score_history`の全履歴を取得可能)
 5. 必要に応じて、ツイート設定を変更する。
 6. 必要に応じて、難易度表選択の欄で表示したくない難易度表のチェックを外す。
@@ -39,7 +39,14 @@ beatorajaのパス設定は以下のようになっていればOKです。
 playerフォルダはdbファイルが入っているフォルダを指定してください。  
 <img width="591" alt="Image" src="https://github.com/user-attachments/assets/405c5d73-de60-41e7-81be-790acf61df70" />
 
-BMZ Playerを使用する場合はプレイヤー欄で「BMZ Player」を選択し、`bmz-player.exe`があるフォルダを指定してください。アクティブプロファイル、スコアDB、曲情報、難易度表はBMZ Playerの設定とDBから自動取得します。
+BMZ Playerは一度起動してから、settingsの「監視設定」で配布形態に合う方を選んでください。
+
+- **BMZ Player（インストーラ版）**：選ぶだけでデータフォルダを自動検出します。設定を閉じ、メイン画面の `db state` が `OK` または `OK+PIPE` になれば準備完了です。
+- **BMZ Player（portable版）**：従来どおり `bmz-player.exe` がある本体フォルダを指定します。旧設定の「BMZ Player」はこちらとして引き継ぎます。
+
+インストーラ版では、インストール先（標準は `%LOCALAPPDATA%\Programs\BMZ Player`）直下に `data` があればそこを、なければ `%APPDATA%\BMZ Player` を参照します。oraja_helperからも見える環境変数 `BMZ_DATA_DIR` に絶対パスが設定されている場合は、その場所を優先します。自動検出時は起動ごとに保存先を確認するため、BMZ側でデータが移行されても設定し直す必要はありません。
+
+見つからない場合や別の保存先を使う場合は「変更」で `library.db` があるフォルダを指定してください。「自動検出」で手動指定を解除できます。どちらの版でも `config.toml` の `active_profile` に対応する `profiles\<プロファイル名>\score.db` と、同じデータフォルダの `library.db` から履歴・曲情報・難易度表を読み込みます。
 
 beatoraja・BMZ Playerのどちらでも、メイン画面にWalkure Offline互換の発狂BMSリコメンド値を `★18.10` の形式で表示します。数値の右にある「リコメンド」「逆リコメンド」から各一覧をブラウザで開けます。一覧の楽曲名・コース名からは対応するrianIRランキングへ移動できます。計算はバックグラウンドで行われ、DBと難易度表に変更がない場合は前回結果を再利用します。NEW GENERATION 発狂難易度表に収録された `GENOCIDE 2018` 段位コースのクリア状況も計算に反映します。BMZ Playerではアクティブプロファイルのスコアを読み込みます。
 

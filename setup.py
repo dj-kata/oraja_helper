@@ -70,6 +70,7 @@ build_exe_options = {
     "includes": [
         "icon",
         "config",
+        "bmz_paths",
         "dataclass",
         "named_pipe_receiver",
         "pipe_events",

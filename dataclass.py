@@ -10,11 +10,11 @@ import tempfile
 from contextlib import contextmanager
 import re
 import sqlite3
-import tomllib
 from pathlib import Path
 import pandas as pd
 import copy
 import webbrowser, urllib
+from bmz_paths import bmz_database_paths, bmz_library_path
 from config import Config
 from collections import defaultdict
 import traceback
@@ -97,8 +97,8 @@ class DiffTable:
 
     def parse_bmz_database(self):
         """BMZ Playerのlibrary.dbから難易度表を構築する。"""
-        library_db = os.path.join(self.config.oraja_path, 'data', 'library.db')
-        if not os.path.exists(library_db):
+        library_db = bmz_library_path(self.config)
+        if not os.path.isfile(library_db):
             self.table_names = []
             self.tables = []
             self.difftable = {}
@@ -792,7 +792,7 @@ class DataBaseAccessor:
             bool: 判定結果
         """
         if self.player_mode == 'bmz':
-            return os.path.exists(self.db_score) and os.path.exists(self.db_library)
+            return os.path.isfile(self.db_score) and os.path.isfile(self.db_library)
         ret = True
         ret &= os.path.exists(self.db_score)
         ret &= os.path.exists(self.db_scoredatalog)
@@ -817,10 +817,7 @@ class DataBaseAccessor:
         self.difftable.set_config(config)
         self.manage_results.set_config(config)
         if self.player_mode == 'bmz':
-            profile_name = self._resolve_bmz_profile_name()
-            profile_dir = os.path.join(self.config.oraja_path, 'data', 'profiles', profile_name)
-            self.db_library = os.path.join(self.config.oraja_path, 'data', 'library.db')
-            self.db_score = os.path.join(profile_dir, 'score.db')
+            self.db_library, self.db_score = bmz_database_paths(config)
             self.db_scorelog = ''
             self.db_scoredatalog = ''
             self.db_songdata = self.db_library
@@ -839,16 +836,6 @@ class DataBaseAccessor:
         else:
             logger.info("db reload skipped")
         self.manage_results.set_config(config)
-
-    def _resolve_bmz_profile_name(self):
-        config_path = os.path.join(self.config.oraja_path, 'data', 'config.toml')
-        try:
-            with open(config_path, 'rb') as f:
-                profile_name = tomllib.load(f).get('active_profile', 'default')
-            return os.path.basename(str(profile_name)) or 'default'
-        except (OSError, tomllib.TOMLDecodeError):
-            logger.warning('BMZのactive_profileを取得できないためdefaultを使用します')
-            return 'default'
 
     @staticmethod
     def _connect_readonly(dbpath):
