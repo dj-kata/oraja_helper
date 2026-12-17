@@ -1,6 +1,7 @@
 import json
 import os
 import traceback
+from bmz_paths import detect_installer_data_dir
 import logging, logging.handlers
 os.makedirs('log', exist_ok=True)
 logger = logging.getLogger(__name__)
@@ -21,7 +22,9 @@ class Config:
         self.config_file = config_file
         self.player_mode = "beatoraja"
         self.beatoraja_path = ""
-        self.bmz_path = ""
+        self.bmz_path = ""  # portable版の本体フォルダ
+        self.bmz_installer = False
+        self.bmz_installer_data_path = ""  # 空なら毎回自動検出
         self.oraja_path = ""
         self.player_path = ""
         self.websocket_host = "localhost"
@@ -66,9 +69,11 @@ class Config:
                         "beatoraja_path",
                         legacy_oraja_path if self.player_mode == "beatoraja" else "",
                     )
+                    self.bmz_installer = config_data.get("bmz_installer", False)
+                    self.bmz_installer_data_path = config_data.get("bmz_installer_data_path", "")
                     self.bmz_path = config_data.get(
                         "bmz_path",
-                        legacy_oraja_path if self.player_mode == "bmz" else "",
+                        legacy_oraja_path if self.player_mode == "bmz" and not self.bmz_installer else "",
                     )
                     self.select_player_path()
                     self.player_path = config_data.get("player_path", "")
@@ -107,6 +112,8 @@ class Config:
             "player_mode": self.player_mode,
             "beatoraja_path": self.beatoraja_path,
             "bmz_path": self.bmz_path,
+            "bmz_installer": self.bmz_installer,
+            "bmz_installer_data_path": self.bmz_installer_data_path,
             # 旧バージョンとの互換用。選択中プレイヤーのパスを保存する。
             "oraja_path": self.oraja_path,
             "player_path": self.player_path,
@@ -142,14 +149,18 @@ class Config:
     def store_active_player_path(self):
         """互換用のoraja_pathを、選択中プレイヤー固有のパスへ反映する。"""
         if self.player_mode == "bmz":
-            self.bmz_path = self.oraja_path
+            if not self.bmz_installer:
+                self.bmz_path = self.oraja_path
         else:
             self.beatoraja_path = self.oraja_path
 
     def select_player_path(self):
         """選択中プレイヤー固有のパスを互換用のoraja_pathへ反映する。"""
         if self.player_mode == "bmz":
-            self.oraja_path = self.bmz_path
+            if self.bmz_installer:
+                self.oraja_path = self.bmz_installer_data_path or detect_installer_data_dir()
+            else:
+                self.oraja_path = self.bmz_path
         else:
             self.oraja_path = self.beatoraja_path
     

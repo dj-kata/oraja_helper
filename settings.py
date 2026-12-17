@@ -1,7 +1,9 @@
+from copy import copy
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from dataclass import DiffTable, DataBaseAccessor
-from config import Config
+from bmz_paths import bmz_database_paths, detect_installer_data_dir
 
 
 class SettingsWindow:
@@ -20,7 +22,12 @@ class SettingsWindow:
         self.window.grab_set()
 
         # 変数の初期化
-        self.player_mode_var = tk.StringVar(value=self.config.player_mode)
+        mode = self.config.player_mode
+        if mode == "bmz" and self.config.bmz_installer:
+            mode = "bmz_installer"
+        self.player_mode_var = tk.StringVar(value=mode)
+        self.bmz_installer_data_path = self.config.bmz_installer_data_path
+        self.installer_path_var = tk.StringVar()
         self.beatoraja_path_var = tk.StringVar(value=self.config.beatoraja_path)
         self.bmz_path_var = tk.StringVar(value=self.config.bmz_path)
         self.oraja_path_var = self._selected_main_path_var()
@@ -121,21 +128,16 @@ class SettingsWindow:
 
         mode_frame = ttk.Frame(folder_frame)
         mode_frame.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(mode_frame, text="プレイヤー:").pack(side=tk.LEFT)
-        ttk.Radiobutton(
-            mode_frame,
-            text="beatoraja",
-            variable=self.player_mode_var,
-            value="beatoraja",
-            command=self.on_player_mode_changed,
-        ).pack(side=tk.LEFT, padx=(10, 5))
-        ttk.Radiobutton(
-            mode_frame,
-            text="BMZ Player",
-            variable=self.player_mode_var,
-            value="bmz",
-            command=self.on_player_mode_changed,
-        ).pack(side=tk.LEFT, padx=5)
+        ttk.Label(mode_frame, text="プレイヤー:").pack(anchor=tk.W)
+        for value, label in (
+            ("beatoraja", "beatoraja"),
+            ("bmz", "BMZ Player（portable版）"),
+            ("bmz_installer", "BMZ Player（インストーラ版）"),
+        ):
+            ttk.Radiobutton(
+                mode_frame, text=label, variable=self.player_mode_var,
+                value=value, command=self.on_player_mode_changed,
+            ).pack(anchor=tk.W, padx=10)
 
         # フォルダパス設定
         self.oraja_path_label = ttk.Label(folder_frame)
@@ -153,20 +155,23 @@ class SettingsWindow:
             side=tk.RIGHT
         )
 
+        self.detect_button = ttk.Button(
+            oraja_path_frame, text="自動検出", command=self.detect_bmz_path
+        )
+        self.installer_status = ttk.Label(folder_frame, wraplength=500)
+
         # フォルダパス設定
         self.player_path_label = ttk.Label(folder_frame, text="playerフォルダ:")
-        self.player_path_label.pack(anchor=tk.W)
 
-        player_path_frame = ttk.Frame(folder_frame)
-        player_path_frame.pack(fill=tk.X, pady=(5, 0))
+        self.player_path_frame = ttk.Frame(folder_frame)
 
         self.player_path_entry = ttk.Entry(
-            player_path_frame, textvariable=self.player_path_var, state="readonly"
+            self.player_path_frame, textvariable=self.player_path_var, state="readonly"
         )
         self.player_path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
 
         self.player_path_button = ttk.Button(
-            player_path_frame, text="変更", command=self.change_player_path
+            self.player_path_frame, text="変更", command=self.change_player_path
         )
         self.player_path_button.pack(side=tk.RIGHT)
         self.on_player_mode_changed(refresh=False)
@@ -375,11 +380,8 @@ class SettingsWindow:
     def load_difftable_data(self):
         """難易度表データを読み込み"""
         try:
-            # 現在のoraja_pathを使用して一時的なConfigを作成
-            temp_config = type("TempConfig", (), {})()
-            temp_config.oraja_path = self.oraja_path_var.get()
-            temp_config.player_mode = self.player_mode_var.get()
-            temp_config.difftable_nglist = self.config.difftable_nglist
+            temp_config = copy(self.config)
+            self._apply_player_settings(temp_config)
 
             # DiffTableを新しいパスで初期化
             if temp_config.oraja_path:
@@ -428,38 +430,89 @@ class SettingsWindow:
 
     def change_oraja_path(self):
         """フォルダ選択ダイアログを開く"""
-        player_name = "BMZ Player" if self.player_mode_var.get() == "bmz" else "beatoraja"
-        oraja_path = filedialog.askdirectory(
-            title=f"{player_name}のインストール先を選択してください",
-            initialdir=self.oraja_path_var.get() or "/",
-        )
+        mode = self.player_mode_var.get()
+        if mode == "bmz_installer":
+            title = "BMZ Playerのデータフォルダ（library.dbのある場所）を選択してください"
+        else:
+            player_name = "BMZ Player" if mode == "bmz" else "beatoraja"
+            title = f"{player_name}のインストール先を選択してください"
+        path = filedialog.askdirectory(title=title, initialdir=self.oraja_path_var.get() or "/")
+        if not path:
+            return
+        if mode == "bmz_installer":
+            self.bmz_installer_data_path = path
+            self.on_player_mode_changed()
+        else:
+            self.oraja_path_var.set(path)
+            self.refresh_difftable_ui()
 
-        if oraja_path:
-            print(f"oraja_pathを変更: {self.oraja_path_var.get()} -> {oraja_path}")
-            self.oraja_path_var.set(oraja_path)
+    def detect_bmz_path(self):
+        """手動指定を解除し、次回起動時も自動検出する。"""
+        self.bmz_installer_data_path = ""
+        self.on_player_mode_changed()
 
-            # 難易度表UIを即座に更新
-            self.window.after(
-                100, self.refresh_difftable_ui
-            )  # 少し遅延させて確実に更新
+    def _apply_player_settings(self, config):
+        """難易度表のプレビュー・過去ログ取得・保存で同じ選択を使用する。"""
+        mode = self.player_mode_var.get()
+        # アプリ内のDB処理とnamed pipeはどちらの配布形態でもbmzのまま。
+        config.player_mode = "beatoraja" if mode == "beatoraja" else "bmz"
+        config.bmz_installer = mode == "bmz_installer"
+        config.bmz_installer_data_path = self.bmz_installer_data_path
+        config.beatoraja_path = self.beatoraja_path_var.get()
+        config.bmz_path = self.bmz_path_var.get()
+        config.player_path = self.player_path_var.get()
+        config.oraja_path = self.oraja_path_var.get()
+
+    @staticmethod
+    def _installer_problem(config):
+        library, score = bmz_database_paths(config)
+        if not library or not Path(library).is_file():
+            return "library.db を開けません。BMZ Playerを一度起動して「自動検出」を押すか、「変更」でデータフォルダを指定してください。"
+        if not score:
+            return "config.toml の active_profile と対象の score.db を確認してください。"
+        if not Path(score).is_file():
+            return f"プロファイル「{Path(score).parent.name}」の score.db が見つかりません。"
+        return ""
 
     def on_player_mode_changed(self, refresh=True):
         """プレイヤー種別に応じてパス設定欄を切り替える。"""
-        is_bmz = self.player_mode_var.get() == "bmz"
+        mode = self.player_mode_var.get()
         self.oraja_path_var = self._selected_main_path_var()
         self.oraja_path_entry.config(textvariable=self.oraja_path_var)
-        self.oraja_path_label.config(
-            text="BMZ Playerインストール先:" if is_bmz else "beatorajaインストール先:"
-        )
-        state = tk.DISABLED if is_bmz else tk.NORMAL
-        self.player_path_entry.config(state=state if is_bmz else "readonly")
-        self.player_path_button.config(state=state)
-        self.player_path_label.config(foreground="gray" if is_bmz else "black")
+        if mode == "bmz_installer":
+            self.installer_path_var.set(self.bmz_installer_data_path or detect_installer_data_dir())
+            source = "手動指定" if self.bmz_installer_data_path else "自動検出"
+            self.oraja_path_label.config(text=f"BMZ Playerデータフォルダ（{source}）:")
+            self.detect_button.pack(side=tk.RIGHT, padx=(0, 5))
+            self.player_path_label.pack_forget()
+            self.player_path_frame.pack_forget()
+            preview = copy(self.config)
+            self._apply_player_settings(preview)
+            problem = self._installer_problem(preview)
+            self.installer_status.config(
+                text=problem or "library.db とスコアDBを確認しました。",
+                foreground="red" if problem else "green",
+            )
+            self.installer_status.pack(anchor=tk.W, pady=(5, 0))
+        else:
+            self.detect_button.pack_forget()
+            self.installer_status.pack_forget()
+            self.player_path_label.pack(anchor=tk.W)
+            self.player_path_frame.pack(fill=tk.X, pady=(5, 0))
+            is_bmz = mode == "bmz"
+            self.oraja_path_label.config(
+                text="BMZ Player本体フォルダ:" if is_bmz else "beatorajaインストール先:"
+            )
+            self.player_path_entry.config(state=tk.DISABLED if is_bmz else "readonly")
+            self.player_path_button.config(state=tk.DISABLED if is_bmz else tk.NORMAL)
+            self.player_path_label.config(foreground="gray" if is_bmz else "black")
         if refresh:
             self.refresh_difftable_ui()
 
     def _selected_main_path_var(self):
-        """現在選択中のプレイヤーに対応するインストール先を返す。"""
+        """選択した配布形態のパスを返す。"""
+        if self.player_mode_var.get() == "bmz_installer":
+            return self.installer_path_var
         if self.player_mode_var.get() == "bmz":
             return self.bmz_path_var
         return self.beatoraja_path_var
@@ -485,12 +538,13 @@ class SettingsWindow:
 
     def load_oraja_log(self):
         # 現在のUI状態でconfigを更新してからDataBaseAccessorを作成
-        temp_config = Config()
-        temp_config.player_mode = self.player_mode_var.get()
-        temp_config.oraja_path = self.oraja_path_var.get()
-        temp_config.beatoraja_path = self.beatoraja_path_var.get()
-        temp_config.bmz_path = self.bmz_path_var.get()
-        temp_config.player_path = self.player_path_var.get()
+        temp_config = copy(self.config)
+        self._apply_player_settings(temp_config)
+        if temp_config.bmz_installer:
+            problem = self._installer_problem(temp_config)
+            if problem:
+                messagebox.showwarning("BMZ Player", problem)
+                return
         temp_config.autoload_offset = self.autoload_offset_var.get()
 
         acc = DataBaseAccessor()
@@ -531,11 +585,7 @@ class SettingsWindow:
 
         try:
             # 設定を保存
-            self.config.player_mode = self.player_mode_var.get()
-            self.config.oraja_path = self.oraja_path_var.get()
-            self.config.beatoraja_path = self.beatoraja_path_var.get()
-            self.config.bmz_path = self.bmz_path_var.get()
-            self.config.player_path = self.player_path_var.get()
+            self._apply_player_settings(self.config)
             self.config.websocket_host = self.websocket_host_var.get().strip()
             self.config.websocket_port = self.websocket_port_var.get()
             self.config.websocket_password = self.websocket_password_var.get()
@@ -550,8 +600,8 @@ class SettingsWindow:
             )
 
             # 難易度表設定を保存
-            self.config.difftable_nglist = []
-            if self.difftable and hasattr(self.difftable, "table_names"):
+            if self.difftable and self.difftable.table_names:
+                self.config.difftable_nglist = []
                 for item in self.difftable.table_names:
                     if item in self.nglist_vars and not self.nglist_vars[item].get():
                         self.config.difftable_nglist.append(item)
